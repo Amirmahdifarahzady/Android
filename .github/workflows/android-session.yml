@@ -262,6 +262,8 @@ jobs:
                 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
                 --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
           test -s "$RUNNER_TEMP/$SNAPSHOT_NAME"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
+            --decrypt "$RUNNER_TEMP/$SNAPSHOT_NAME" | tar --zstd -tf - >/dev/null
           echo "asset_name=$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
           echo "asset_path=$RUNNER_TEMP/$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
           sha256sum "$RUNNER_TEMP/$SNAPSHOT_NAME" | tee "$RUNNER_TEMP/snapshot.sha256"
