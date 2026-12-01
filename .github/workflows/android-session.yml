@@ -1,0 +1,250 @@
+name: Android Persistent Session
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: Interactive Android session length (maximum 240 minutes)
+        required: true
+        default: "240"
+        type: choice
+        options:
+          - "30"
+          - "60"
+          - "120"
+          - "180"
+          - "240"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-persistent-session
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Restore, run and save Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      AVD_NAME: Android_Persistent
+      RELEASE_TAG: android-state
+      GH_TOKEN: ${{ github.token }}
+      VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+      SNAPSHOT_ENCRYPTION_KEY: ${{ secrets.SNAPSHOT_ENCRYPTION_KEY }}
+      SESSION_MINUTES: ${{ inputs.session_minutes }}
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Validate repository privacy and secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)"
+          if [[ "$visibility" != "private" ]]; then
+            echo "::error::This repository contains personal Android state and must be Private."
+            exit 1
+          fi
+          [[ -n "$VNC_PASSWORD" ]] || { echo "::error::Missing VNC_PASSWORD secret"; exit 1; }
+          [[ ${#VNC_PASSWORD} -ge 8 ]] || { echo "::error::VNC_PASSWORD must contain at least 8 characters"; exit 1; }
+          [[ -n "$SNAPSHOT_ENCRYPTION_KEY" ]] || { echo "::error::Missing SNAPSHOT_ENCRYPTION_KEY secret"; exit 1; }
+          [[ "$SESSION_MINUTES" =~ ^(30|60|120|180|240)$ ]] || { echo "::error::Invalid session length"; exit 1; }
+
+      - name: Install Android tools and desktop services
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm             wget unzip curl jq zstd gnupg
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          cd "$RUNNER_TEMP"
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux- commandlinetools.zip || true
+          if [[ ! -s commandlinetools.zip ]]; then
+            wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O commandlinetools.zip
+          fi
+          unzip -q commandlinetools.zip -d "$RUNNER_TEMP/android-cli"
+          mkdir -p "$HOME/android-sdk/cmdline-tools/latest"
+          mv "$RUNNER_TEMP/android-cli/cmdline-tools/"* "$HOME/android-sdk/cmdline-tools/latest/"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/emulator" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --install             "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Select latest stable Google Play image and prepare AVD
+        id: avd
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --list --channel=0 > "$RUNNER_TEMP/sdk-packages.txt"
+          IMAGE_PACKAGE="$(grep -oE 'system-images;android-[0-9]+;google_apis_playstore;x86_64' "$RUNNER_TEMP/sdk-packages.txt" | sort -Vu | tail -n1)"
+          [[ -n "$IMAGE_PACKAGE" ]] || { echo "::error::No stable Google Play x86_64 system image found"; exit 1; }
+          API_LEVEL="$(sed -E 's/.*android-([0-9]+).*/\1/' <<< "$IMAGE_PACKAGE")"
+          echo "Selected stable Google Play image: $IMAGE_PACKAGE"
+          "$SDKMANAGER" --install "$IMAGE_PACKAGE"
+          echo "api_level=$API_LEVEL" >> "$GITHUB_OUTPUT"
+          mkdir -p "$HOME/.android/avd"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd             --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE" --device pixel_7
+
+      - name: Restore previous encrypted Android snapshot when available
+        id: restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_JSON="$RUNNER_TEMP/release.json"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RELEASE_JSON" 2>/dev/null; then
+            ASSET="$(jq -r '[.assets[] | select(.name | startswith("android-state-") and endswith(".tar.zst.gpg"))] | sort_by(.created_at) | last | .name // empty' "$RELEASE_JSON")"
+          else
+            ASSET=""
+          fi
+          if [[ -n "$ASSET" ]]; then
+            echo "Found saved state: $ASSET"
+            gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir "$RUNNER_TEMP"
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$SNAPSHOT_ENCRYPTION_KEY"               --decrypt "$RUNNER_TEMP/$ASSET" | tar --zstd -xf - -C "$HOME"
+            if [[ ! -f "$HOME/.android/avd/$AVD_NAME.avd/config.ini" ]]; then
+              echo "::error::Snapshot did not contain a valid AVD configuration"
+              exit 1
+            fi
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No previous snapshot; using the newly created AVD."
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify hardware acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::KVM is unavailable on this runner. Refusing a slow software-only session."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+          emulator -accel-check
+
+      - name: Start desktop, emulator, VNC and noVNC
+        id: desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1440x900x24 -ac +extension GLX +render -noreset > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/xvfb.pid"
+          fluxbox > "$RUNNER_TEMP/fluxbox.log" 2>&1 &
+          x11vnc -storepasswd "$VNC_PASSWORD" "$RUNNER_TEMP/vnc.pass" >/dev/null
+          x11vnc -display :99 -rfbauth "$RUNNER_TEMP/vnc.pass" -forever -shared -rfbport 5900             -localhost -noxdamage > "$RUNNER_TEMP/x11vnc.log" 2>&1 &
+          websockify --web=/usr/share/novnc/ 6080 localhost:5900 > "$RUNNER_TEMP/websockify.log" 2>&1 &
+          emulator -avd "$AVD_NAME" -gpu swiftshader_indirect -no-audio -no-boot-anim             -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/emulator.pid"
+          adb wait-for-device
+          for i in $(seq 1 90); do
+            BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$BOOT" == "1" ]] && break
+            sleep 10
+          done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == "1" ]] || {
+            tail -n 100 "$RUNNER_TEMP/emulator.log"
+            echo "::error::Android failed to boot within 15 minutes"
+            exit 1
+          }
+          adb shell input keyevent 82 || true
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:6080/vnc.html >/dev/null && break
+            sleep 2
+          done
+          cloudflared -v >/dev/null 2>&1 || {
+            wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64               -O "$RUNNER_TEMP/cloudflared"
+            chmod +x "$RUNNER_TEMP/cloudflared"
+          }
+          CLOUDFLARED="$RUNNER_TEMP/cloudflared"
+          [[ -x "$CLOUDFLARED" ]] || CLOUDFLARED="$(command -v cloudflared)"
+          "$CLOUDFLARED" tunnel --url http://127.0.0.1:6080 --no-autoupdate             > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cloudflared.pid"
+          URL=""
+          for i in $(seq 1 60); do
+            URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cloudflared.log" | head -n1 || true)"
+            [[ -n "$URL" ]] && break
+            sleep 2
+          done
+          [[ -n "$URL" ]] || { cat "$RUNNER_TEMP/cloudflared.log"; echo "::error::Tunnel did not start"; exit 1; }
+          {
+            echo "## Android is ready"
+            echo
+            echo "**noVNC:** $URL/vnc.html?autoconnect=true&resize=remote"
+            echo
+            echo "Enter the VNC password configured in repository secrets."
+            echo
+            echo "Session duration: $SESSION_MINUTES minutes."
+            echo "Restored previous snapshot: ${{ steps.restore.outputs.restored }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Android noVNC::$URL/vnc.html?autoconnect=true&resize=remote"
+
+      - name: Keep Android session available
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Android is ready. Session will remain available for $SESSION_MINUTES minutes."
+          for ((minute=1; minute<=SESSION_MINUTES; minute++)); do
+            if ! kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null; then
+              echo "::error::Android emulator stopped unexpectedly"
+              exit 1
+            fi
+            sleep 60
+          done
+
+      - name: Gracefully stop Android and create encrypted snapshot
+        if: always() && steps.desktop.outcome == 'success'
+        id: snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb emu kill || true
+          for i in $(seq 1 60); do
+            kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || break
+            sleep 2
+          done
+          pkill -f "emulator.*$AVD_NAME" || true
+          sleep 3
+          SNAPSHOT_NAME="android-state-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.gpg"
+          tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd"             | gpg --batch --yes --pinentry-mode loopback --passphrase "$SNAPSHOT_ENCRYPTION_KEY"                 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512                 --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
+          test -s "$RUNNER_TEMP/$SNAPSHOT_NAME"
+          echo "asset_name=$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
+          echo "asset_path=$RUNNER_TEMP/$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
+          sha256sum "$RUNNER_TEMP/$SNAPSHOT_NAME" | tee "$RUNNER_TEMP/snapshot.sha256"
+
+      - name: Publish new snapshot and only then remove older snapshots
+        if: steps.snapshot.outcome == 'success'
+        shell: bash
+        env:
+          ASSET_NAME: ${{ steps.snapshot.outputs.asset_name }}
+          ASSET_PATH: ${{ steps.snapshot.outputs.asset_path }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "Android Persistent State"               --notes "Encrypted Android AVD snapshots. Keep this release and repository private."
+          fi
+          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
+          RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)"
+          ASSET_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq ".[] | select(.name == \"$ASSET_NAME\") | .id" | head -n1)"
+          [[ -n "$ASSET_ID" ]] || { echo "::error::Uploaded snapshot asset could not be verified"; exit 1; }
+          ASSET_SIZE="$(gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" --jq .size)"
+          [[ "$ASSET_SIZE" -gt 0 ]] || { echo "::error::Uploaded snapshot is empty"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq '.[] | select(.name | startswith("android-state-") and endswith(".tar.zst.gpg")) | [.id,.name] | @tsv'             | while IFS=$'\t' read -r OLD_ID OLD_NAME; do
+                [[ "$OLD_NAME" == "$ASSET_NAME" ]] && continue
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID"
+                echo "Removed old snapshot: $OLD_NAME"
+              done
+          echo "Verified new encrypted snapshot: $ASSET_NAME ($ASSET_SIZE bytes)"
+          echo "Snapshot published successfully: $ASSET_NAME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop temporary desktop and tunnel
+        if: always()
+        shell: bash
+        run: |
+          for f in cloudflared emulator x11vnc websockify Xvfb; do
+            pkill -f "$f" 2>/dev/null || true
+          done
