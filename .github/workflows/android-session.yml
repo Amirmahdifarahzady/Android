@@ -115,6 +115,8 @@ jobs:
           else
             echo "No previous snapshot; creating a fresh AVD."
             IMAGE_PACKAGE="${{ steps.avd.outputs.image_package }}"
+            API_LEVEL="$(sed -E 's/.*android-([0-9]+).*/\\1/' <<< "$IMAGE_PACKAGE")"
+            [[ -n "$API_LEVEL" ]] || { echo "::error::Could not determine API level from $IMAGE_PACKAGE"; exit 1; }
             IMAGE_DIR="$ANDROID_HOME/system-images/android-$API_LEVEL/google_apis_playstore/x86_64"
             [[ -d "$IMAGE_DIR" ]] || {
               echo "::error::Downloaded Google Play system image is missing: $IMAGE_DIR"
