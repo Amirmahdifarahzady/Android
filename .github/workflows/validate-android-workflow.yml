@@ -1,0 +1,33 @@
+name: Temporary Android workflow validation
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/android-session.yml"
+      - ".github/workflows/validate-android-workflow.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install ShellCheck and actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash
+          sudo install -m 0755 actionlint /usr/local/bin/actionlint
+      - name: Validate GitHub Actions workflow and embedded shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint -color .github/workflows/android-session.yml
