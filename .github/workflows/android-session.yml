@@ -109,7 +109,7 @@ jobs:
           fi
           if [[ -n "$ASSET" ]]; then
             echo "Found saved state: $ASSET"
-            gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir "$RUNNER_TEMP"
+            gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
             gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
               --decrypt "$RUNNER_TEMP/$ASSET" | tar --zstd -xf - -C "$HOME"
             if [[ ! -f "$HOME/.android/avd/$AVD_NAME.avd/config.ini" ]]; then
@@ -347,11 +347,12 @@ jobs:
           ASSET_PATH: ${{ steps.snapshot.outputs.asset_path }}
         run: |
           set -euo pipefail
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "Android Persistent State" \
-              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret."
+              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret." \\
+              --repo "$GITHUB_REPOSITORY"
           fi
-          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
+          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber --repo "$GITHUB_REPOSITORY"
           RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)"
           ASSET_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq ".[] | select(.name == \"$ASSET_NAME\") | .id" | head -n1)"
           [[ -n "$ASSET_ID" ]] || { echo "::error::Uploaded snapshot asset could not be verified"; exit 1; }
