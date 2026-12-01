@@ -39,7 +39,7 @@ jobs:
       VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
       VNC_USER: android
       SNAPSHOT_ENCRYPTION_KEY: ${{ secrets.SNAPSHOT_ENCRYPTION_KEY }}
-      FORCE_FRESH: true
+      FORCE_FRESH: false
       SESSION_MINUTES: ${{ inputs.session_minutes || '1' }}
       DEBIAN_FRONTEND: noninteractive
 
