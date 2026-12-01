@@ -115,43 +115,25 @@ jobs:
           else
             echo "No previous snapshot; creating a fresh AVD."
             IMAGE_PACKAGE="${{ steps.avd.outputs.image_package }}"
-            API_LEVEL="$(sed -E 's/.*android-([0-9]+).*/\\1/' <<< "$IMAGE_PACKAGE")"
-            [[ -n "$API_LEVEL" ]] || { echo "::error::Could not determine API level from $IMAGE_PACKAGE"; exit 1; }
-            IMAGE_DIR="$ANDROID_HOME/system-images/android-$API_LEVEL/google_apis_playstore/x86_64"
-            [[ -d "$IMAGE_DIR" ]] || {
-              echo "::error::Downloaded Google Play system image is missing: $IMAGE_DIR"
-              exit 1
-            }
-            if [[ ! -f "$IMAGE_DIR/devices.xml" ]]; then
-              cat > "$IMAGE_DIR/devices.xml" <<'DEVICES_XML'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <d:devices xmlns:d="http://schemas.android.com/sdk/devices/7"
-                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-          </d:devices>
-          DEVICES_XML
-            fi
-            printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
-              --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE" --device pixel_7
+            echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+              --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE"
             AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
             AVD_META="$HOME/.android/avd/$AVD_NAME.ini"
-            if [[ ! -s "$AVD_CONFIG" || ! -s "$AVD_META" ]]; then
-              echo "::error::avdmanager did not create a complete AVD."
+            [[ -s "$AVD_CONFIG" && -s "$AVD_META" ]] || {
+              echo "::error::avdmanager did not create a complete AVD"
               find "$HOME/.android/avd" -maxdepth 2 -type f -print || true
               exit 1
-            fi
+            }
             grep -q '^image.sysdir.1=' "$AVD_CONFIG" || {
               echo "::error::AVD config is missing image.sysdir.1"
               cat "$AVD_CONFIG"
               exit 1
             }
             IMAGE_REL="$(sed -n 's/^image.sysdir.1=//p' "$AVD_CONFIG" | head -n1)"
-            IMAGE_DIR="$ANDROID_HOME/$IMAGE_REL"
-            [[ -d "$IMAGE_DIR" ]] || {
-              echo "::error::Android system image directory is missing: $IMAGE_DIR"
+            [[ -d "$ANDROID_HOME/$IMAGE_REL" ]] || {
+              echo "::error::Android system image directory is missing: $ANDROID_HOME/$IMAGE_REL"
               exit 1
             }
-            echo "Created AVD configuration:"
-            grep -E '^(AvdId|avd.ini.displayname|image.sysdir.1|abi.type|tag.id)=' "$AVD_CONFIG" || true
             echo "restored=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -209,157 +191,35 @@ jobs:
           sed -i "s#__HTPASSWD__#$RUNNER_TEMP/htpasswd#g" "$RUNNER_TEMP/nginx.conf"
           nginx -c "$RUNNER_TEMP/nginx.conf" -g 'daemon off;' > "$RUNNER_TEMP/nginx.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/nginx.pid"
-          AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
-          [[ -s "$AVD_CONFIG" ]] || {
-            echo "::error::AVD config is missing; refusing to start an undefined emulator."
-            find "$HOME/.android/avd" -maxdepth 2 -type f -print || true
-            exit 1
-          }
           adb start-server
           emulator -avd "$AVD_NAME" -port 5554 -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot-load \
-            -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            -camera-back none -camera-front none -memory 2048 -verbose > "$RUNNER_TEMP/emulator.log" 2>&1 &
           EMULATOR_PID=$!
           echo "$EMULATOR_PID" > "$RUNNER_TEMP/emulator.pid"
           ADB_READY=false
           for i in $(seq 1 180); do
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator exited before ADB became ready."
-              tail -n 160 "$RUNNER_TEMP/emulator.log" || true
+              echo "::error::Android Emulator exited before ADB became ready"
+              tail -n 200 "$RUNNER_TEMP/emulator.log" || true
               exit 1
             fi
-            if adb devices | grep -qE '^emulator-5554[[:space:]]+device
-          adb shell input keyevent 82 || true
-          NOVNC_READY=false
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/vnc.html -u "$VNC_USER:$VNC_PASSWORD" >/dev/null; then
-              NOVNC_READY=true
-              break
-            fi
-            sleep 2
-          done
-          [[ "$NOVNC_READY" == "true" ]] || { cat "$RUNNER_TEMP/nginx.log"; echo "::error::Authenticated noVNC endpoint did not become ready"; exit 1; }
-          cloudflared -v >/dev/null 2>&1 || {
-            wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64               -O "$RUNNER_TEMP/cloudflared"
-            chmod +x "$RUNNER_TEMP/cloudflared"
-          }
-          CLOUDFLARED="$RUNNER_TEMP/cloudflared"
-          [[ -x "$CLOUDFLARED" ]] || CLOUDFLARED="$(command -v cloudflared)"
-          "$CLOUDFLARED" tunnel --url http://127.0.0.1:8080 --no-autoupdate \
-            > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/cloudflared.pid"
-          URL=""
-          for i in $(seq 1 60); do
-            URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cloudflared.log" | head -n1 || true)"
-            [[ -n "$URL" ]] && break
-            sleep 2
-          done
-          [[ -n "$URL" ]] || { cat "$RUNNER_TEMP/cloudflared.log"; echo "::error::Tunnel did not start"; exit 1; }
-          {
-            echo "## Android is ready"
-            echo
-            echo "**noVNC:** $URL/vnc.html?autoconnect=true&resize=remote"
-            echo
-            echo "Enter the VNC password configured in repository secrets."
-            echo
-            echo "Session duration: $SESSION_MINUTES minutes."
-            echo "Restored previous snapshot: ${{ steps.restore.outputs.restored }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Android noVNC::$URL/vnc.html?autoconnect=true&resize=remote"
-
-      - name: Keep Android session available
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Android is ready. Session will remain available for $SESSION_MINUTES minutes."
-          for ((minute=1; minute<=SESSION_MINUTES; minute++)); do
-            if ! kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null; then
-              echo "::error::Android emulator stopped unexpectedly"
-              exit 1
-            fi
-            sleep 60
-          done
-
-      - name: Gracefully stop Android and create encrypted snapshot
-        if: always() && steps.desktop.outcome == 'success'
-        id: snapshot
-        shell: bash
-        run: |
-          set -euo pipefail
-          adb emu kill || true
-          EMULATOR_PID="$(cat "$RUNNER_TEMP/emulator.pid")"
-          for i in $(seq 1 60); do
-            kill -0 "$EMULATOR_PID" 2>/dev/null || break
-            sleep 2
-          done
-          if kill -0 "$EMULATOR_PID" 2>/dev/null; then
-            kill -TERM "$EMULATOR_PID" 2>/dev/null || true
-            sleep 5
-          fi
-          sleep 3
-          SNAPSHOT_NAME="android-state-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.gpg"
-          tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
-            | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
-                --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
-                --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
-          test -s "$RUNNER_TEMP/$SNAPSHOT_NAME"
-          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
-            --decrypt "$RUNNER_TEMP/$SNAPSHOT_NAME" | tar --zstd -tf - >/dev/null
-          echo "asset_name=$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
-          echo "asset_path=$RUNNER_TEMP/$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
-          sha256sum "$RUNNER_TEMP/$SNAPSHOT_NAME" | tee "$RUNNER_TEMP/snapshot.sha256"
-
-      - name: Publish new snapshot and only then remove older snapshots
-        if: steps.snapshot.outcome == 'success'
-        shell: bash
-        env:
-          ASSET_NAME: ${{ steps.snapshot.outputs.asset_name }}
-          ASSET_PATH: ${{ steps.snapshot.outputs.asset_path }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "Android Persistent State" \
-              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret."
-          fi
-          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
-          RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)"
-          ASSET_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq ".[] | select(.name == \"$ASSET_NAME\") | .id" | head -n1)"
-          [[ -n "$ASSET_ID" ]] || { echo "::error::Uploaded snapshot asset could not be verified"; exit 1; }
-          ASSET_SIZE="$(gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" --jq .size)"
-          [[ "$ASSET_SIZE" -gt 0 ]] || { echo "::error::Uploaded snapshot is empty"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq '.[] | select(.name | startswith("android-state-") and endswith(".tar.zst.gpg")) | [.id,.name] | @tsv'             | while IFS=$'\t' read -r OLD_ID OLD_NAME; do
-                [[ "$OLD_NAME" == "$ASSET_NAME" ]] && continue
-                gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID"
-                echo "Removed old snapshot: $OLD_NAME"
-              done
-          echo "Verified new encrypted snapshot: $ASSET_NAME ($ASSET_SIZE bytes)"
-          echo "Snapshot published successfully: $ASSET_NAME" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Stop temporary desktop and tunnel
-        if: always()
-        shell: bash
-        run: |
-          for f in cloudflared.pid nginx.pid websockify.pid x11vnc.pid fluxbox.pid xvfb.pid; do
-            if [[ -s "$RUNNER_TEMP/$f" ]]; then
-              kill "$(cat "$RUNNER_TEMP/$f")" 2>/dev/null || true
-            fi
-          done
-          rm -f "$RUNNER_TEMP/gpg.pass" "$RUNNER_TEMP/vnc.pass" "$RUNNER_TEMP/htpasswd"
-; then
+            DEVICE_STATE="$(adb devices | awk '$1 == "emulator-5554" {print $2}')"
+            if [[ "$DEVICE_STATE" == "device" ]]; then
               ADB_READY=true
               break
             fi
             sleep 5
           done
           if [[ "$ADB_READY" != "true" ]]; then
-            echo "::error::ADB did not detect emulator-5554 within 15 minutes."
+            echo "::error::ADB did not detect emulator-5554 within 15 minutes"
             adb devices -l || true
-            tail -n 200 "$RUNNER_TEMP/emulator.log" || true
+            tail -n 250 "$RUNNER_TEMP/emulator.log" || true
             exit 1
           fi
           BOOT_COMPLETED=false
           for i in $(seq 1 180); do
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
-              echo "::error::Android Emulator exited while Android was booting."
+              echo "::error::Android Emulator exited while Android was booting"
               tail -n 200 "$RUNNER_TEMP/emulator.log" || true
               exit 1
             fi
@@ -371,9 +231,9 @@ jobs:
             sleep 5
           done
           if [[ "$BOOT_COMPLETED" != "true" ]]; then
-            echo "::error::Android did not finish booting within 15 minutes."
+            echo "::error::Android did not finish booting within 15 minutes"
             adb -s emulator-5554 shell getprop || true
-            tail -n 200 "$RUNNER_TEMP/emulator.log" || true
+            tail -n 250 "$RUNNER_TEMP/emulator.log" || true
             exit 1
           fi
           adb shell input keyevent 82 || true
