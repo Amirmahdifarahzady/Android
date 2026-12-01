@@ -39,6 +39,7 @@ jobs:
       VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
       VNC_USER: android
       SNAPSHOT_ENCRYPTION_KEY: ${{ secrets.SNAPSHOT_ENCRYPTION_KEY }}
+      FORCE_FRESH: true
       SESSION_MINUTES: ${{ inputs.session_minutes || '1' }}
       DEBIAN_FRONTEND: noninteractive
 
@@ -104,7 +105,7 @@ jobs:
           RELEASE_JSON="$RUNNER_TEMP/release.json"
           MANIFEST_NAME=""
           LEGACY_ASSET=""
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RELEASE_JSON" 2>/dev/null; then
+          if [[ "$FORCE_FRESH" != "true" ]] && gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RELEASE_JSON" 2>/dev/null; then
             MANIFEST_NAME="$(jq -r '[.assets[].name | select(startswith("android-state-") and endswith(".manifest.json"))] | sort | last // empty' "$RELEASE_JSON")"
             LEGACY_ASSET="$(jq -r '[.assets[].name | select(startswith("android-state-") and endswith(".tar.zst.gpg"))] | sort | last // empty' "$RELEASE_JSON")"
           fi
@@ -272,6 +273,11 @@ jobs:
           sed -i "s#__HTPASSWD__#$RUNNER_TEMP/htpasswd#g" "$RUNNER_TEMP/nginx.conf"
           nginx -c "$RUNNER_TEMP/nginx.conf" -g 'daemon off;' > "$RUNNER_TEMP/nginx.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/nginx.pid"
+          if [[ ! -s "$HOME/.android/adbkey" || ! -s "$HOME/.android/adbkey.pub" ]]; then
+            adb keygen "$HOME/.android/adbkey"
+          fi
+          export ADB_VENDOR_KEYS="$HOME/.android/adbkey"
+          echo "ADB_VENDOR_KEYS=$HOME/.android/adbkey" >> "$GITHUB_ENV"
           adb start-server
           emulator -avd "$AVD_NAME" -port 5554 -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot-load \
             -camera-back none -camera-front none -memory 2048 -verbose > "$RUNNER_TEMP/emulator.log" 2>&1 &
@@ -391,7 +397,11 @@ jobs:
           SNAPSHOT_ID="android-state-$(date -u +%Y%m%dT%H%M%SZ)"
           SNAPSHOT_NAME="$SNAPSHOT_ID.tar.zst.gpg"
           PART_PREFIX="$SNAPSHOT_NAME.part"
-          tar --sparse --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
+          [[ -s "$HOME/.android/adbkey" && -s "$HOME/.android/adbkey.pub" ]] || {
+            echo "::error::Persistent ADB host keys are missing"
+            exit 1
+          }
+          tar --sparse --zstd -cf - -C "$HOME" ".android/adbkey" ".android/adbkey.pub" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
             | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
                 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
                 --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
