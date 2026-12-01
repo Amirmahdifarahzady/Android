@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm nginx apache2-utils wget unzip curl jq zstd gnupg libpulse0
+          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm nginx wget unzip curl jq zstd gnupg libpulse0
           mkdir -p "$HOME/android-sdk/cmdline-tools"
           cd "$RUNNER_TEMP"
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -O commandlinetools.zip
@@ -331,7 +331,7 @@ jobs:
             fi
             sleep 2
           done
-          [[ "$NOVNC_READY" == "true" ]] || { cat "$RUNNER_TEMP/nginx.log"; echo "::error::Authenticated noVNC endpoint did not become ready"; exit 1; }
+          [[ "$NOVNC_READY" == "true" ]] || { cat "$RUNNER_TEMP/nginx.log"; echo "::error::noVNC HTTP endpoint did not become ready"; exit 1; }
           cloudflared -v >/dev/null 2>&1 || {
             wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64               -O "$RUNNER_TEMP/cloudflared"
             chmod +x "$RUNNER_TEMP/cloudflared"
