@@ -115,8 +115,21 @@ jobs:
           else
             echo "No previous snapshot; creating a fresh AVD."
             IMAGE_PACKAGE="${{ steps.avd.outputs.image_package }}"
+            IMAGE_DIR="$ANDROID_HOME/system-images/android-$API_LEVEL/google_apis_playstore/x86_64"
+            [[ -d "$IMAGE_DIR" ]] || {
+              echo "::error::Downloaded Google Play system image is missing: $IMAGE_DIR"
+              exit 1
+            }
+            if [[ ! -f "$IMAGE_DIR/devices.xml" ]]; then
+              cat > "$IMAGE_DIR/devices.xml" <<'DEVICES_XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <d:devices xmlns:d="http://schemas.android.com/sdk/devices/7"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          </d:devices>
+          DEVICES_XML
+            fi
             printf 'no\n' | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
-              --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE"
+              --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE" --device pixel_7
             AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
             AVD_META="$HOME/.android/avd/$AVD_NAME.ini"
             if [[ ! -s "$AVD_CONFIG" || ! -s "$AVD_META" ]]; then
@@ -201,7 +214,7 @@ jobs:
             exit 1
           }
           adb start-server
-          emulator -avd "$AVD_NAME" -port 5554 -gpu swiftshader_indirect -no-audio -no-boot-anim \
+          emulator -avd "$AVD_NAME" -port 5554 -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot-load \
             -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           EMULATOR_PID=$!
           echo "$EMULATOR_PID" > "$RUNNER_TEMP/emulator.pid"
