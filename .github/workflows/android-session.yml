@@ -32,7 +32,6 @@ jobs:
       RELEASE_TAG: android-state
       GH_TOKEN: ${{ github.token }}
       VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
-      VNC_USER: android
       SNAPSHOT_ENCRYPTION_KEY: ${{ secrets.SNAPSHOT_ENCRYPTION_KEY }}
       FORCE_FRESH: false
       SESSION_MINUTES: ${{ inputs.session_minutes }}
@@ -44,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$VNC_PASSWORD" ]] || { echo "::error::Missing VNC_PASSWORD secret"; exit 1; }
-          [[ ${#VNC_PASSWORD} -ge 8 ]] || { echo "::error::VNC_PASSWORD must contain at least 8 characters"; exit 1; }
+          [[ "$VNC_PASSWORD" =~ ^[!-~]{8}$ ]] || { echo "::error::VNC_PASSWORD must be exactly 8 printable ASCII characters (classic VNC authentication limit)"; exit 1; }
           [[ -n "$SNAPSHOT_ENCRYPTION_KEY" ]] || { echo "::error::Missing SNAPSHOT_ENCRYPTION_KEY secret"; exit 1; }
           [[ "${#SNAPSHOT_ENCRYPTION_KEY}" -ge 24 ]] || { echo "::error::SNAPSHOT_ENCRYPTION_KEY must be at least 24 characters"; exit 1; }
           [[ "$SESSION_MINUTES" =~ ^(30|60|120|180|240)$ ]] || { echo "::error::Invalid session length"; exit 1; }
@@ -241,8 +240,6 @@ jobs:
           echo $! > "$RUNNER_TEMP/x11vnc.pid"
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > "$RUNNER_TEMP/websockify.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/websockify.pid"
-          printf '%s\n' "$VNC_PASSWORD" | htpasswd -i -B -c "$RUNNER_TEMP/htpasswd" "$VNC_USER"
-          chmod 600 "$RUNNER_TEMP/htpasswd"
           cat > "$RUNNER_TEMP/nginx.conf" <<'NGINX'
           pid /tmp/android-nginx.pid;
           error_log /tmp/android-nginx-error.log;
@@ -253,8 +250,16 @@ jobs:
             server {
               listen 8080;
               server_name _;
-              auth_basic "Android Session";
-              auth_basic_user_file __HTPASSWD__;
+              location /websockify {
+                proxy_pass http://127.0.0.1:6080;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Host $host;
+                proxy_read_timeout 3600s;
+                proxy_send_timeout 3600s;
+                proxy_buffering off;
+              }
               location / {
                 proxy_pass http://127.0.0.1:6080;
                 proxy_http_version 1.1;
@@ -265,7 +270,6 @@ jobs:
             }
           }
           NGINX
-          sed -i "s#__HTPASSWD__#$RUNNER_TEMP/htpasswd#g" "$RUNNER_TEMP/nginx.conf"
           nginx -c "$RUNNER_TEMP/nginx.conf" -g 'daemon off;' > "$RUNNER_TEMP/nginx.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/nginx.pid"
           if [[ ! -s "$HOME/.android/adbkey" || ! -s "$HOME/.android/adbkey.pub" ]]; then
@@ -321,7 +325,7 @@ jobs:
           adb shell input keyevent 82 || true
           NOVNC_READY=false
           for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/vnc.html -u "$VNC_USER:$VNC_PASSWORD" >/dev/null; then
+            if curl -fsS http://127.0.0.1:8080/vnc.html >/dev/null; then
               NOVNC_READY=true
               break
             fi
@@ -493,4 +497,4 @@ jobs:
               kill "$(cat "$RUNNER_TEMP/$f")" 2>/dev/null || true
             fi
           done
-          rm -f "$RUNNER_TEMP/gpg.pass" "$RUNNER_TEMP/vnc.pass" "$RUNNER_TEMP/htpasswd"
+          rm -f "$RUNNER_TEMP/gpg.pass" "$RUNNER_TEMP/vnc.pass"
