@@ -454,10 +454,28 @@ jobs:
             echo "::error::Uploaded snapshot manifest failed verification"
             exit 1
           }
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
-            --jq --arg prefix "$PART_PREFIX" --arg manifest "$MANIFEST_NAME" \
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" > "$ASSETS_JSON"
+          jq -r --arg prefix "$PART_PREFIX" --arg manifest "$MANIFEST_NAME" \
             '.[] | select(.name | startswith("android-state-")) | select((.name | startswith($prefix)) | not) | select(.name != $manifest) | [.id,.name] | @tsv' \
-            | while IFS=$'\t' read -r OLD_ID OLD_NAME; do
+            "$ASSETS_JSON" | while IFS=
+                [[ -n "$OLD_ID" ]] || continue
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID"
+                echo "Removed old snapshot asset: $OLD_NAME"
+              done
+          echo "Verified encrypted snapshot: $MANIFEST_NAME ($PART_COUNT parts)"
+          echo "Snapshot published successfully: $MANIFEST_NAME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop temporary desktop and tunnel
+        if: always()
+        shell: bash
+        run: |
+          for f in cloudflared.pid nginx.pid websockify.pid x11vnc.pid fluxbox.pid xvfb.pid; do
+            if [[ -s "$RUNNER_TEMP/$f" ]]; then
+              kill "$(cat "$RUNNER_TEMP/$f")" 2>/dev/null || true
+            fi
+          done
+          rm -f "$RUNNER_TEMP/gpg.pass" "$RUNNER_TEMP/vnc.pass" "$RUNNER_TEMP/htpasswd"
+\t' read -r OLD_ID OLD_NAME; do
                 [[ -n "$OLD_ID" ]] || continue
                 gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID"
                 echo "Removed old snapshot asset: $OLD_NAME"
