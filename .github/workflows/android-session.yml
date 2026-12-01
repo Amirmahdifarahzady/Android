@@ -151,8 +151,10 @@ jobs:
           chmod 600 "$RUNNER_TEMP/htpasswd"
           cat > "$RUNNER_TEMP/nginx.conf" <<'NGINX'
           pid /tmp/android-nginx.pid;
+          error_log /tmp/android-nginx-error.log;
           events {}
           http {
+            access_log /tmp/android-nginx-access.log;
             include /etc/nginx/mime.types;
             server {
               listen 8080;
