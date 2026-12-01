@@ -349,7 +349,7 @@ jobs:
           set -euo pipefail
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "Android Persistent State" \
-              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret." \\
+              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret." \
               --repo "$GITHUB_REPOSITORY"
           fi
           gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber --repo "$GITHUB_REPOSITORY"
