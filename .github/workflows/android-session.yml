@@ -59,7 +59,7 @@ jobs:
           sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm wget unzip curl jq zstd gnupg
           mkdir -p "$HOME/android-sdk/cmdline-tools"
           cd "$RUNNER_TEMP"
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O commandlinetools.zip
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -O commandlinetools.zip
           unzip -q commandlinetools.zip -d "$RUNNER_TEMP/android-cli"
           mkdir -p "$HOME/android-sdk/cmdline-tools/latest"
           mv "$RUNNER_TEMP/android-cli/cmdline-tools/"* "$HOME/android-sdk/cmdline-tools/latest/"
