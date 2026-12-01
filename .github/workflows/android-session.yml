@@ -156,6 +156,7 @@ jobs:
           fi
           sudo chmod 666 /dev/kvm
           emulator -accel-check
+          export LD_LIBRARY_PATH="$ANDROID_HOME/emulator/lib64:$ANDROID_HOME/emulator/lib64/qt/lib:$ANDROID_HOME/emulator/qemu/linux-x86_64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           for binary in "$ANDROID_HOME/emulator/emulator" "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"; do
             [[ -x "$binary" ]] || { echo "::error::Android emulator binary is missing: $binary"; exit 1; }
             ldd "$binary" > "$RUNNER_TEMP/emulator-libraries.txt" 2>&1 || {
