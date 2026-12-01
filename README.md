@@ -21,7 +21,7 @@ The workflow uses a temporary Cloudflare Quick Tunnel. The tunnel URL is printed
 4. Leave `session_minutes` at `240` for a four-hour session.
 5. Open the run summary and follow the temporary noVNC URL. The browser asks for HTTP Basic Authentication (`android` / your `VNC_PASSWORD`); the VNC client then uses the same password.
 
-The first run downloads the latest stable Android Google Play x86_64 system image available from the Android SDK stable channel and creates a Pixel virtual device. Later runs restore the latest successfully uploaded encrypted snapshot.
+The first run downloads the latest stable Android Google Play x86_64 system image available from the Android SDK stable channel and creates an Android virtual device. Later runs restore the latest successfully uploaded encrypted snapshot.
 
 ## Persistence behavior
 
