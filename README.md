@@ -6,7 +6,7 @@ A four-hour Android Google Play emulator session on GitHub Actions, exposed thro
 
 This repository may be **Public**. Source code and workflow logs are public, but Android snapshots are encrypted with GPG using AES-256 before they are uploaded as GitHub Release assets. A downloaded encrypted asset does not reveal the Android data without the encryption passphrase. The noVNC endpoint is additionally protected by an HTTP Basic Authentication gate and VNC password authentication.
 
-Before the first run, make the repository private and add these Actions repository secrets:
+Before the first run, choose Public or Private visibility and add these Actions repository secrets. A Public repository exposes the encrypted release asset and workflow logs, but not the Android data without the encryption passphrase:
 
 - `VNC_PASSWORD`: a strong unique password (at least 20 characters recommended). It protects the noVNC web endpoint with bcrypt-backed HTTP Basic Authentication and also protects the VNC connection (classic VNC authentication uses only the first 8 characters, so the web gate is the stronger layer).
 - `SNAPSHOT_ENCRYPTION_KEY`: a unique random passphrase of at least 24 characters used to encrypt the complete snapshot with GPG/AES-256. Keep a secure backup; losing it makes the saved state unrecoverable.
@@ -44,7 +44,7 @@ GitHub Release assets have a per-file size limit. If the encrypted snapshot exce
 - **Missing secrets**: add both required Actions secrets.
 - **No `/dev/kvm`**: the runner cannot provide hardware acceleration; the workflow stops rather than silently running an unusably slow emulator.
 - **Snapshot decryption fails**: verify that `SNAPSHOT_ENCRYPTION_KEY` is exactly the same as the key used when the snapshot was saved.
-- **NoVNC URL missing**: inspect the `Start secure VNC and tunnel` step. The session may not have reached the ready state.
+- **noVNC URL missing**: inspect the `Start desktop, emulator, VNC and noVNC` step and its emulator, Nginx, websockify, and Cloudflare Tunnel logs. The session may not have reached the ready state.
 
 ## Data handling
 
