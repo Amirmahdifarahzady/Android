@@ -4,11 +4,11 @@ A four-hour Android Google Play emulator session on GitHub Actions, exposed thro
 
 ## Security requirements
 
-This repository may be **Public**. Source code and workflow logs are public, but Android snapshots are encrypted with GPG using AES-256 before upload. Large snapshots are split into numbered encrypted parts; a small manifest containing only part names, sizes, and checksums is uploaded last as the completion marker. The noVNC endpoint is additionally protected by an HTTP Basic Authentication gate and VNC password authentication.
+This repository may be **Public**. Source code and workflow logs are public, but Android snapshots are encrypted with GPG using AES-256 before upload. Large snapshots are split into numbered encrypted parts; a small manifest containing only part names, sizes, and checksums is uploaded last as the completion marker. The noVNC endpoint uses VNC password authentication only; no username or browser HTTP login is required. WebSocket traffic is explicitly proxied through Nginx.
 
 Before the first run, choose Public or Private visibility and add these Actions repository secrets. A Public repository exposes the encrypted release asset and workflow logs, but not the Android data without the encryption passphrase:
 
-- `VNC_PASSWORD`: a strong unique password (at least 20 characters recommended). It protects the noVNC web endpoint with bcrypt-backed HTTP Basic Authentication and also protects the VNC connection (classic VNC authentication uses only the first 8 characters, so the web gate is the stronger layer).
+- `VNC_PASSWORD`: exactly 8 printable ASCII characters. Classic VNC authentication accepts only 8 characters; this password is entered directly in noVNC. There is no username or separate browser login.
 - `SNAPSHOT_ENCRYPTION_KEY`: a unique random passphrase of at least 24 characters used to encrypt the complete snapshot with GPG/AES-256. Keep a secure backup; losing it makes the saved state unrecoverable.
 
 The workflow uses a temporary Cloudflare Quick Tunnel. The tunnel URL is printed in the Actions log. Anyone who obtains that URL still needs the VNC password.
@@ -19,7 +19,7 @@ The workflow uses a temporary Cloudflare Quick Tunnel. The tunnel URL is printed
 2. Open **Settings → Secrets and variables → Actions → New repository secret** and add both secrets above.
 3. Open **Actions → Android Persistent Session → Run workflow**.
 4. Leave `session_minutes` at `240` for a four-hour session.
-5. Open the run summary and follow the temporary noVNC URL. The browser asks for HTTP Basic Authentication (`android` / your `VNC_PASSWORD`); the VNC client then uses the same password.
+5. Open the run summary and follow the temporary noVNC URL. Enter only the `VNC_PASSWORD` in the noVNC password prompt.
 
 The first run downloads the latest stable Android Google Play x86_64 system image available from the Android SDK stable channel and creates an Android virtual device. Later runs restore the latest successfully uploaded encrypted snapshot.
 
@@ -46,8 +46,8 @@ GitHub Release assets have a per-file size limit of 2 GiB. Encrypted snapshots a
 - **Missing secrets**: add both required Actions secrets.
 - **No `/dev/kvm`**: the runner cannot provide hardware acceleration; the workflow stops rather than silently running an unusably slow emulator.
 - **Snapshot decryption fails**: verify that `SNAPSHOT_ENCRYPTION_KEY` is exactly the same as the key used when the snapshot was saved.
-- **noVNC URL missing**: inspect the `Start desktop, emulator, VNC and noVNC` step and its emulator, Nginx, websockify, and Cloudflare Tunnel logs. The session may not have reached the ready state.
+- **noVNC URL missing**: inspect the `Start desktop, emulator, VNC and noVNC` step and its emulator, Nginx, websockify, and Cloudflare Tunnel logs. If the browser reports a WebSocket connection failure, check the `/websockify` Nginx proxy route. The session may not have reached the ready state.
 
 ## Data handling
 
-Treat the release snapshot like a full backup of your Android phone. Keep both secrets private, never commit them, and do not share the encryption passphrase. The temporary tunnel URL is visible in public workflow logs, but it is protected by the HTTP Basic Authentication gate. Rotate Google/app credentials if you ever suspect the live session was accessed by someone else.
+Treat the release snapshot like a full backup of your Android phone. Keep both secrets private, never commit them, and do not share the encryption passphrase. The temporary tunnel URL is visible in public workflow logs; access to the VNC session is protected by the VNC password. Rotate Google/app credentials if you ever suspect the live session was accessed by someone else.
