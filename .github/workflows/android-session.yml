@@ -405,10 +405,12 @@ jobs:
             '{version:1,snapshot_id:$snapshot_id,part_prefix:$part_prefix,part_count:($parts|length),parts:$parts}' > "$MANIFEST_PATH"
           cat "${PART_FILES[@]}" > "$RUNNER_TEMP/$SNAPSHOT_NAME.reassembled"
           cmp -s "$RUNNER_TEMP/$SNAPSHOT_NAME" "$RUNNER_TEMP/$SNAPSHOT_NAME.reassembled"
-          echo "manifest_name=$MANIFEST_NAME" >> "$GITHUB_OUTPUT"
-          echo "manifest_path=$MANIFEST_PATH" >> "$GITHUB_OUTPUT"
-          echo "part_prefix=$PART_PREFIX" >> "$GITHUB_OUTPUT"
-          echo "part_count=${#PART_FILES[@]}" >> "$GITHUB_OUTPUT"
+          {
+            echo "manifest_name=$MANIFEST_NAME"
+            echo "manifest_path=$MANIFEST_PATH"
+            echo "part_prefix=$PART_PREFIX"
+            echo "part_count=${#PART_FILES[@]}"
+          } >> "$GITHUB_OUTPUT"
           du -h "$RUNNER_TEMP/$SNAPSHOT_NAME" "${PART_FILES[@]}"
 
       - name: Publish new snapshot and only then remove older snapshots
