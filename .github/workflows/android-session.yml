@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm nginx apache2-utils wget unzip curl jq zstd gnupg
+          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm nginx apache2-utils wget unzip curl jq zstd gnupg libpulse0
           mkdir -p "$HOME/android-sdk/cmdline-tools"
           cd "$RUNNER_TEMP"
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -O commandlinetools.zip
@@ -156,6 +156,19 @@ jobs:
           fi
           sudo chmod 666 /dev/kvm
           emulator -accel-check
+          for binary in "$ANDROID_HOME/emulator/emulator" "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"; do
+            [[ -x "$binary" ]] || { echo "::error::Android emulator binary is missing: $binary"; exit 1; }
+            ldd "$binary" > "$RUNNER_TEMP/emulator-libraries.txt" 2>&1 || {
+              cat "$RUNNER_TEMP/emulator-libraries.txt"
+              echo "::error::Could not inspect Android emulator library dependencies"
+              exit 1
+            }
+            if grep -q "not found" "$RUNNER_TEMP/emulator-libraries.txt"; then
+              cat "$RUNNER_TEMP/emulator-libraries.txt"
+              echo "::error::Android emulator has missing shared libraries"
+              exit 1
+            fi
+          done
 
       - name: Start desktop, emulator, VNC and noVNC
         id: desktop
