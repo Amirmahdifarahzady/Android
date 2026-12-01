@@ -112,8 +112,21 @@ jobs:
           if [[ -n "$MANIFEST_NAME" ]]; then
             gh release download "$RELEASE_TAG" --pattern "$MANIFEST_NAME" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
             MANIFEST_PATH="$RUNNER_TEMP/$MANIFEST_NAME"
+            SNAPSHOT_ID="$(jq -r '.snapshot_id' "$MANIFEST_PATH")"
             PART_COUNT="$(jq -r '.part_count' "$MANIFEST_PATH")"
             PART_PREFIX="$(jq -r '.part_prefix' "$MANIFEST_PATH")"
+            [[ "$(jq -r '.version' "$MANIFEST_PATH")" == "1" ]] || {
+              echo "::error::Unsupported snapshot manifest version"
+              exit 1
+            }
+            [[ "$SNAPSHOT_ID" =~ ^android-state-[0-9]{8}T[0-9]{6}Z$ ]] || {
+              echo "::error::Snapshot manifest has an invalid snapshot ID"
+              exit 1
+            }
+            [[ "$MANIFEST_NAME" == "$SNAPSHOT_ID.manifest.json" && "$PART_PREFIX" == "$SNAPSHOT_ID.tar.zst.gpg.part" ]] || {
+              echo "::error::Snapshot manifest identity does not match its asset names"
+              exit 1
+            }
             [[ "$PART_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Snapshot manifest has an invalid part count"; exit 1; }
             [[ "$PART_COUNT" -eq "$(jq -r '.parts | length' "$MANIFEST_PATH")" ]] || {
               echo "::error::Snapshot manifest part count does not match its part list"
