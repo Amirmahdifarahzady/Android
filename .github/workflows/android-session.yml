@@ -102,27 +102,72 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_JSON="$RUNNER_TEMP/release.json"
+          MANIFEST_NAME=""
+          LEGACY_ASSET=""
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RELEASE_JSON" 2>/dev/null; then
-            ASSET="$(jq -r '[.assets[] | select(.name | startswith("android-state-") and endswith(".tar.zst.gpg"))] | sort_by(.created_at) | last | .name // empty' "$RELEASE_JSON")"
-          else
-            ASSET=""
+            MANIFEST_NAME="$(jq -r '[.assets[].name | select(startswith("android-state-") and endswith(".manifest.json"))] | sort | last // empty' "$RELEASE_JSON")"
+            LEGACY_ASSET="$(jq -r '[.assets[].name | select(startswith("android-state-") and endswith(".tar.zst.gpg"))] | sort | last // empty' "$RELEASE_JSON")"
           fi
-          if [[ -n "$ASSET" ]]; then
-            echo "Found saved state: $ASSET"
-            gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
-            gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
-              --decrypt "$RUNNER_TEMP/$ASSET" | tar --zstd -xf - -C "$HOME"
-            if [[ ! -f "$HOME/.android/avd/$AVD_NAME.avd/config.ini" ]]; then
-              echo "::error::Snapshot did not contain a valid AVD configuration"
+          RESTORE_SNAPSHOT=""
+          if [[ -n "$MANIFEST_NAME" ]]; then
+            gh release download "$RELEASE_TAG" --pattern "$MANIFEST_NAME" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+            MANIFEST_PATH="$RUNNER_TEMP/$MANIFEST_NAME"
+            PART_COUNT="$(jq -r '.part_count' "$MANIFEST_PATH")"
+            PART_PREFIX="$(jq -r '.part_prefix' "$MANIFEST_PATH")"
+            [[ "$PART_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Snapshot manifest has an invalid part count"; exit 1; }
+            [[ "$PART_COUNT" -eq "$(jq -r '.parts | length' "$MANIFEST_PATH")" ]] || {
+              echo "::error::Snapshot manifest part count does not match its part list"
               exit 1
-            fi
-            IMAGE_REL="$(grep '^image.sysdir.1=' "$HOME/.android/avd/$AVD_NAME.avd/config.ini" | head -n1 | cut -d= -f2-)"
+            }
+            [[ "$PART_PREFIX" =~ ^android-state-[0-9]{8}T[0-9]{6}Z\.tar\.zst\.gpg\.part$ ]] || {
+              echo "::error::Snapshot manifest contains an invalid part prefix"
+              exit 1
+            }
+            RESTORE_SNAPSHOT="$RUNNER_TEMP/restored-snapshot.tar.zst.gpg"
+            : > "$RESTORE_SNAPSHOT"
+            PART_INDEX=0
+            while IFS= read -r PART_NAME; do
+              EXPECTED_NAME="${PART_PREFIX}$(printf '%03d' "$PART_INDEX")"
+              [[ "$PART_NAME" == "$EXPECTED_NAME" ]] || {
+                echo "::error::Snapshot parts are missing or out of order at index $PART_INDEX"
+                exit 1
+              }
+              gh release download "$RELEASE_TAG" --pattern "$PART_NAME" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+              PART_PATH="$RUNNER_TEMP/$PART_NAME"
+              [[ -s "$PART_PATH" ]] || { echo "::error::Snapshot part is missing or empty: $PART_NAME"; exit 1; }
+              EXPECTED_SIZE="$(jq -r --arg name "$PART_NAME" '.parts[] | select(.name == $name) | .size' "$MANIFEST_PATH")"
+              ACTUAL_SIZE="$(stat -c '%s' "$PART_PATH")"
+              [[ "$EXPECTED_SIZE" =~ ^[0-9]+$ && "$ACTUAL_SIZE" -eq "$EXPECTED_SIZE" ]] || {
+                echo "::error::Snapshot part size verification failed: $PART_NAME"
+                exit 1
+              }
+              EXPECTED_SHA="$(jq -r --arg name "$PART_NAME" '.parts[] | select(.name == $name) | .sha256' "$MANIFEST_PATH")"
+              ACTUAL_SHA="$(sha256sum "$PART_PATH" | awk '{print $1}')"
+              [[ "$ACTUAL_SHA" == "$EXPECTED_SHA" ]] || {
+                echo "::error::Snapshot part checksum verification failed: $PART_NAME"
+                exit 1
+              }
+              cat "$PART_PATH" >> "$RESTORE_SNAPSHOT"
+              PART_INDEX=$((PART_INDEX + 1))
+            done < <(jq -r '.parts[].name' "$MANIFEST_PATH")
+            [[ "$PART_INDEX" -eq "$PART_COUNT" ]] || { echo "::error::Not all snapshot parts were restored"; exit 1; }
+          elif [[ -n "$LEGACY_ASSET" ]]; then
+            gh release download "$RELEASE_TAG" --pattern "$LEGACY_ASSET" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+            RESTORE_SNAPSHOT="$RUNNER_TEMP/$LEGACY_ASSET"
+          fi
+          if [[ -n "$RESTORE_SNAPSHOT" ]]; then
+            echo "Restoring encrypted Android snapshot."
+            gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
+              --decrypt "$RESTORE_SNAPSHOT" | tar --zstd -xf - -C "$HOME"
+            AVD_CONFIG="$HOME/.android/avd/$AVD_NAME.avd/config.ini"
+            [[ -s "$AVD_CONFIG" ]] || { echo "::error::Snapshot did not contain a valid AVD configuration"; exit 1; }
+            IMAGE_REL="$(grep '^image.sysdir.1=' "$AVD_CONFIG" | head -n1 | cut -d= -f2-)"
             API_LEVEL="$(sed -nE 's#.*android-([0-9]+)/.*#\1#p' <<< "$IMAGE_REL")"
             [[ -n "$API_LEVEL" ]] || { echo "::error::Cannot determine the saved Android API level"; exit 1; }
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "system-images;android-$API_LEVEL;google_apis_playstore;x86_64"
             echo "restored=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No previous snapshot; creating a fresh AVD."
+            echo "No complete saved snapshot; creating a fresh AVD."
             IMAGE_PACKAGE="${{ steps.avd.outputs.image_package }}"
             echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
               --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE"
@@ -324,47 +369,101 @@ jobs:
           done
           if kill -0 "$EMULATOR_PID" 2>/dev/null; then
             kill -TERM "$EMULATOR_PID" 2>/dev/null || true
-            sleep 5
+            sleep 10
           fi
-          sleep 3
-          SNAPSHOT_NAME="android-state-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.gpg"
-          tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
+          if kill -0 "$EMULATOR_PID" 2>/dev/null; then
+            kill -KILL "$EMULATOR_PID" 2>/dev/null || true
+          fi
+          wait "$EMULATOR_PID" 2>/dev/null || true
+          SNAPSHOT_ID="android-state-$(date -u +%Y%m%dT%H%M%SZ)"
+          SNAPSHOT_NAME="$SNAPSHOT_ID.tar.zst.gpg"
+          PART_PREFIX="$SNAPSHOT_NAME.part"
+          tar --sparse --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
             | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
                 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
                 --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
           test -s "$RUNNER_TEMP/$SNAPSHOT_NAME"
           gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
             --decrypt "$RUNNER_TEMP/$SNAPSHOT_NAME" | tar --zstd -tf - >/dev/null
-          echo "asset_name=$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
-          echo "asset_path=$RUNNER_TEMP/$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
-          sha256sum "$RUNNER_TEMP/$SNAPSHOT_NAME" | tee "$RUNNER_TEMP/snapshot.sha256"
+          split -b 1800M -d -a 3 "$RUNNER_TEMP/$SNAPSHOT_NAME" "$RUNNER_TEMP/$PART_PREFIX"
+          PART_FILES=( "$RUNNER_TEMP/$PART_PREFIX"* )
+          [[ "${#PART_FILES[@]}" -gt 0 ]] || { echo "::error::Snapshot splitting produced no parts"; exit 1; }
+          PARTS_JSON='[]'
+          for PART_PATH in "${PART_FILES[@]}"; do
+            PART_NAME="$(basename "$PART_PATH")"
+            PART_SIZE="$(stat -c '%s' "$PART_PATH")"
+            [[ "$PART_SIZE" -gt 0 && "$PART_SIZE" -lt 2147483648 ]] || {
+              echo "::error::Snapshot part is outside the GitHub Release asset size limit: $PART_NAME"
+              exit 1
+            }
+            PART_SHA="$(sha256sum "$PART_PATH" | awk '{print $1}')"
+            PARTS_JSON="$(jq --arg name "$PART_NAME" --argjson size "$PART_SIZE" --arg sha "$PART_SHA" '. + [{name:$name,size:$size,sha256:$sha}]' <<< "$PARTS_JSON")"
+          done
+          MANIFEST_NAME="$SNAPSHOT_ID.manifest.json"
+          MANIFEST_PATH="$RUNNER_TEMP/$MANIFEST_NAME"
+          jq -n --arg snapshot_id "$SNAPSHOT_ID" --arg part_prefix "$PART_PREFIX" --argjson parts "$PARTS_JSON" \
+            '{version:1,snapshot_id:$snapshot_id,part_prefix:$part_prefix,part_count:($parts|length),parts:$parts}' > "$MANIFEST_PATH"
+          cat "${PART_FILES[@]}" > "$RUNNER_TEMP/$SNAPSHOT_NAME.reassembled"
+          cmp -s "$RUNNER_TEMP/$SNAPSHOT_NAME" "$RUNNER_TEMP/$SNAPSHOT_NAME.reassembled"
+          echo "manifest_name=$MANIFEST_NAME" >> "$GITHUB_OUTPUT"
+          echo "manifest_path=$MANIFEST_PATH" >> "$GITHUB_OUTPUT"
+          echo "part_prefix=$PART_PREFIX" >> "$GITHUB_OUTPUT"
+          echo "part_count=${#PART_FILES[@]}" >> "$GITHUB_OUTPUT"
+          du -h "$RUNNER_TEMP/$SNAPSHOT_NAME" "${PART_FILES[@]}"
 
       - name: Publish new snapshot and only then remove older snapshots
         if: steps.snapshot.outcome == 'success'
         shell: bash
         env:
-          ASSET_NAME: ${{ steps.snapshot.outputs.asset_name }}
-          ASSET_PATH: ${{ steps.snapshot.outputs.asset_path }}
+          PART_PREFIX: ${{ steps.snapshot.outputs.part_prefix }}
+          PART_COUNT: ${{ steps.snapshot.outputs.part_count }}
+          MANIFEST_NAME: ${{ steps.snapshot.outputs.manifest_name }}
+          MANIFEST_PATH: ${{ steps.snapshot.outputs.manifest_path }}
         run: |
           set -euo pipefail
+          PART_FILES=( "$RUNNER_TEMP/$PART_PREFIX"* )
+          [[ "${#PART_FILES[@]}" -eq "$PART_COUNT" ]] || {
+            echo "::error::Snapshot part count changed before upload"
+            exit 1
+          }
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --title "Android Persistent State" \
-              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret." \
+              --notes "Encrypted Android AVD snapshots. Each snapshot uses numbered encrypted parts and a manifest; keep the encryption key secret." \
               --repo "$GITHUB_REPOSITORY"
           fi
-          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+          for PART_PATH in "${PART_FILES[@]}"; do
+            gh release upload "$RELEASE_TAG" "$PART_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+          done
           RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)"
-          ASSET_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq ".[] | select(.name == \"$ASSET_NAME\") | .id" | head -n1)"
-          [[ -n "$ASSET_ID" ]] || { echo "::error::Uploaded snapshot asset could not be verified"; exit 1; }
-          ASSET_SIZE="$(gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" --jq .size)"
-          [[ "$ASSET_SIZE" -gt 0 ]] || { echo "::error::Uploaded snapshot is empty"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets"             --jq '.[] | select(.name | startswith("android-state-") and endswith(".tar.zst.gpg")) | [.id,.name] | @tsv'             | while IFS=$'\t' read -r OLD_ID OLD_NAME; do
-                [[ "$OLD_NAME" == "$ASSET_NAME" ]] && continue
+          ASSETS_JSON="$RUNNER_TEMP/release-assets.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" > "$ASSETS_JSON"
+          for PART_PATH in "${PART_FILES[@]}"; do
+            PART_NAME="$(basename "$PART_PATH")"
+            EXPECTED_SIZE="$(stat -c '%s' "$PART_PATH")"
+            ACTUAL_SIZE="$(jq -r --arg name "$PART_NAME" '[.[] | select(.name == $name)] | last | .size // empty' "$ASSETS_JSON")"
+            [[ "$ACTUAL_SIZE" == "$EXPECTED_SIZE" ]] || {
+              echo "::error::Uploaded snapshot part failed verification: $PART_NAME"
+              exit 1
+            }
+          done
+          gh release upload "$RELEASE_TAG" "$MANIFEST_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+          MANIFEST_SIZE="$(stat -c '%s' "$MANIFEST_PATH")"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" > "$ASSETS_JSON"
+          VERIFIED_MANIFEST_SIZE="$(jq -r --arg name "$MANIFEST_NAME" '[.[] | select(.name == $name)] | last | .size // empty' "$ASSETS_JSON")"
+          [[ "$VERIFIED_MANIFEST_SIZE" == "$MANIFEST_SIZE" ]] || {
+            echo "::error::Uploaded snapshot manifest failed verification"
+            exit 1
+          }
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
+            --jq --arg prefix "$PART_PREFIX" --arg manifest "$MANIFEST_NAME" \
+            '.[] | select(.name | startswith("android-state-")) | select((.name | startswith($prefix)) | not) | select(.name != $manifest) | [.id,.name] | @tsv' \
+            | while IFS=$'\t' read -r OLD_ID OLD_NAME; do
+                [[ -n "$OLD_ID" ]] || continue
                 gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID"
-                echo "Removed old snapshot: $OLD_NAME"
+                echo "Removed old snapshot asset: $OLD_NAME"
               done
-          echo "Verified new encrypted snapshot: $ASSET_NAME ($ASSET_SIZE bytes)"
-          echo "Snapshot published successfully: $ASSET_NAME" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified encrypted snapshot: $MANIFEST_NAME ($PART_COUNT parts)"
+          echo "Snapshot published successfully: $MANIFEST_NAME" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop temporary desktop and tunnel
         if: always()
