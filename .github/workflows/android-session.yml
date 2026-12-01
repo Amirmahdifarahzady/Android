@@ -84,8 +84,8 @@ jobs:
           echo "Selected stable Google Play image: $IMAGE_PACKAGE"
           "$SDKMANAGER" --install "$IMAGE_PACKAGE"
           echo "api_level=$API_LEVEL" >> "$GITHUB_OUTPUT"
+          echo "image_package=$IMAGE_PACKAGE" >> "$GITHUB_OUTPUT"
           mkdir -p "$HOME/.android/avd"
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd             --force --name "$AVD_NAME" --package "$IMAGE_PACKAGE" --device pixel_7
 
       - name: Restore previous encrypted Android snapshot when available
         id: restore
