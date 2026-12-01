@@ -32,31 +32,31 @@ jobs:
       RELEASE_TAG: android-state
       GH_TOKEN: ${{ github.token }}
       VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+      VNC_USER: android
       SNAPSHOT_ENCRYPTION_KEY: ${{ secrets.SNAPSHOT_ENCRYPTION_KEY }}
       SESSION_MINUTES: ${{ inputs.session_minutes }}
       DEBIAN_FRONTEND: noninteractive
 
     steps:
-      - name: Validate repository privacy and secrets
+      - name: Validate secrets and prepare encryption key
         shell: bash
         run: |
           set -euo pipefail
-          visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)"
-          if [[ "$visibility" != "private" ]]; then
-            echo "::error::This repository contains personal Android state and must be Private."
-            exit 1
-          fi
           [[ -n "$VNC_PASSWORD" ]] || { echo "::error::Missing VNC_PASSWORD secret"; exit 1; }
           [[ ${#VNC_PASSWORD} -ge 8 ]] || { echo "::error::VNC_PASSWORD must contain at least 8 characters"; exit 1; }
           [[ -n "$SNAPSHOT_ENCRYPTION_KEY" ]] || { echo "::error::Missing SNAPSHOT_ENCRYPTION_KEY secret"; exit 1; }
+          [[ "${#SNAPSHOT_ENCRYPTION_KEY}" -ge 24 ]] || { echo "::error::SNAPSHOT_ENCRYPTION_KEY must be at least 24 characters"; exit 1; }
           [[ "$SESSION_MINUTES" =~ ^(30|60|120|180|240)$ ]] || { echo "::error::Invalid session length"; exit 1; }
+          umask 077
+          printf '%s' "$SNAPSHOT_ENCRYPTION_KEY" > "$RUNNER_TEMP/gpg.pass"
+          chmod 600 "$RUNNER_TEMP/gpg.pass"
 
       - name: Install Android tools and desktop services
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm wget unzip curl jq zstd gnupg
+          sudo apt-get install -y openjdk-17-jdk xvfb x11vnc novnc websockify fluxbox xterm nginx apache2-utils wget unzip curl jq zstd gnupg
           mkdir -p "$HOME/android-sdk/cmdline-tools"
           cd "$RUNNER_TEMP"
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -O commandlinetools.zip
@@ -101,7 +101,8 @@ jobs:
           if [[ -n "$ASSET" ]]; then
             echo "Found saved state: $ASSET"
             gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir "$RUNNER_TEMP"
-            gpg --batch --yes --pinentry-mode loopback --passphrase "$SNAPSHOT_ENCRYPTION_KEY"               --decrypt "$RUNNER_TEMP/$ASSET" | tar --zstd -xf - -C "$HOME"
+            gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
+              --decrypt "$RUNNER_TEMP/$ASSET" | tar --zstd -xf - -C "$HOME"
             if [[ ! -f "$HOME/.android/avd/$AVD_NAME.avd/config.ini" ]]; then
               echo "::error::Snapshot did not contain a valid AVD configuration"
               exit 1
@@ -139,10 +140,39 @@ jobs:
           Xvfb :99 -screen 0 1440x900x24 -ac +extension GLX +render -noreset > "$RUNNER_TEMP/xvfb.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/xvfb.pid"
           fluxbox > "$RUNNER_TEMP/fluxbox.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/fluxbox.pid"
           x11vnc -storepasswd "$VNC_PASSWORD" "$RUNNER_TEMP/vnc.pass" >/dev/null
-          x11vnc -display :99 -rfbauth "$RUNNER_TEMP/vnc.pass" -forever -shared -rfbport 5900             -localhost -noxdamage > "$RUNNER_TEMP/x11vnc.log" 2>&1 &
+          x11vnc -display :99 -rfbauth "$RUNNER_TEMP/vnc.pass" -forever -shared -rfbport 5900 \
+            -localhost -noxdamage > "$RUNNER_TEMP/x11vnc.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/x11vnc.pid"
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > "$RUNNER_TEMP/websockify.log" 2>&1 &
-          emulator -avd "$AVD_NAME" -gpu swiftshader_indirect -no-audio -no-boot-anim             -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/websockify.pid"
+          printf '%s\n%s\n' "$VNC_PASSWORD" "$VNC_PASSWORD" | htpasswd -i -B -c "$RUNNER_TEMP/htpasswd" "$VNC_USER"
+          chmod 600 "$RUNNER_TEMP/htpasswd"
+          cat > "$RUNNER_TEMP/nginx.conf" <<'NGINX'
+          pid /tmp/android-nginx.pid;
+          events {}
+          http {
+            server {
+              listen 8080;
+              server_name _;
+              auth_basic "Android Session";
+              auth_basic_user_file __HTPASSWD__;
+              location / {
+                proxy_pass http://127.0.0.1:6080;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Host $host;
+              }
+            }
+          }
+          NGINX
+          sed -i "s#__HTPASSWD__#$RUNNER_TEMP/htpasswd#g" "$RUNNER_TEMP/nginx.conf"
+          nginx -c "$RUNNER_TEMP/nginx.conf" -g 'daemon off;' > "$RUNNER_TEMP/nginx.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/nginx.pid"
+          emulator -avd "$AVD_NAME" -gpu swiftshader_indirect -no-audio -no-boot-anim \
+            -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/emulator.pid"
           adb wait-for-device
           for i in $(seq 1 90); do
@@ -166,7 +196,8 @@ jobs:
           }
           CLOUDFLARED="$RUNNER_TEMP/cloudflared"
           [[ -x "$CLOUDFLARED" ]] || CLOUDFLARED="$(command -v cloudflared)"
-          "$CLOUDFLARED" tunnel --url http://127.0.0.1:6080 --no-autoupdate             > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
+          "$CLOUDFLARED" tunnel --url http://127.0.0.1:8080 --no-autoupdate \
+            > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/cloudflared.pid"
           URL=""
           for i in $(seq 1 60); do
@@ -211,10 +242,13 @@ jobs:
             kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || break
             sleep 2
           done
-          pkill -f "emulator.*$AVD_NAME" || true
+          wait "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || true
           sleep 3
           SNAPSHOT_NAME="android-state-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.gpg"
-          tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd"             | gpg --batch --yes --pinentry-mode loopback --passphrase "$SNAPSHOT_ENCRYPTION_KEY"                 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512                 --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
+          tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
+            | gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/gpg.pass" \
+                --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
+                --output "$RUNNER_TEMP/$SNAPSHOT_NAME"
           test -s "$RUNNER_TEMP/$SNAPSHOT_NAME"
           echo "asset_name=$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
           echo "asset_path=$RUNNER_TEMP/$SNAPSHOT_NAME" >> "$GITHUB_OUTPUT"
@@ -229,7 +263,8 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "Android Persistent State"               --notes "Encrypted Android AVD snapshots. Keep this release and repository private."
+            gh release create "$RELEASE_TAG" --title "Android Persistent State" \
+              --notes "Encrypted Android AVD snapshots. Snapshot assets are encrypted; keep the encryption key secret."
           fi
           gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber
           RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)"
@@ -249,6 +284,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for f in cloudflared emulator x11vnc websockify Xvfb; do
-            pkill -f "$f" 2>/dev/null || true
+          for f in cloudflared.pid nginx.pid websockify.pid x11vnc.pid fluxbox.pid xvfb.pid; do
+            if [[ -s "$RUNNER_TEMP/$f" ]]; then
+              kill "$(cat "$RUNNER_TEMP/$f")" 2>/dev/null || true
+            fi
           done
+          rm -f "$RUNNER_TEMP/gpg.pass" "$RUNNER_TEMP/vnc.pass" "$RUNNER_TEMP/htpasswd"
