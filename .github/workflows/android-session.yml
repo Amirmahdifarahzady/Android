@@ -147,12 +147,13 @@ jobs:
           echo $! > "$RUNNER_TEMP/x11vnc.pid"
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > "$RUNNER_TEMP/websockify.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/websockify.pid"
-          printf '%s\n%s\n' "$VNC_PASSWORD" "$VNC_PASSWORD" | htpasswd -i -B -c "$RUNNER_TEMP/htpasswd" "$VNC_USER"
+          printf '%s\n' "$VNC_PASSWORD" | htpasswd -i -B -c "$RUNNER_TEMP/htpasswd" "$VNC_USER"
           chmod 600 "$RUNNER_TEMP/htpasswd"
           cat > "$RUNNER_TEMP/nginx.conf" <<'NGINX'
           pid /tmp/android-nginx.pid;
           events {}
           http {
+            include /etc/nginx/mime.types;
             server {
               listen 8080;
               server_name _;
@@ -174,7 +175,7 @@ jobs:
           emulator -avd "$AVD_NAME" -gpu swiftshader_indirect -no-audio -no-boot-anim \
             -camera-back none -camera-front none -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/emulator.pid"
-          adb wait-for-device
+          timeout 20m adb wait-for-device
           for i in $(seq 1 90); do
             BOOT="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             [[ "$BOOT" == "1" ]] && break
@@ -186,10 +187,15 @@ jobs:
             exit 1
           }
           adb shell input keyevent 82 || true
+          NOVNC_READY=false
           for i in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:6080/vnc.html >/dev/null && break
+            if curl -fsS http://127.0.0.1:8080/vnc.html -u "$VNC_USER:$VNC_PASSWORD" >/dev/null; then
+              NOVNC_READY=true
+              break
+            fi
             sleep 2
           done
+          [[ "$NOVNC_READY" == "true" ]] || { cat "$RUNNER_TEMP/nginx.log"; echo "::error::Authenticated noVNC endpoint did not become ready"; exit 1; }
           cloudflared -v >/dev/null 2>&1 || {
             wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64               -O "$RUNNER_TEMP/cloudflared"
             chmod +x "$RUNNER_TEMP/cloudflared"
@@ -238,11 +244,15 @@ jobs:
         run: |
           set -euo pipefail
           adb emu kill || true
+          EMULATOR_PID="$(cat "$RUNNER_TEMP/emulator.pid")"
           for i in $(seq 1 60); do
-            kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || break
+            kill -0 "$EMULATOR_PID" 2>/dev/null || break
             sleep 2
           done
-          wait "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null || true
+          if kill -0 "$EMULATOR_PID" 2>/dev/null; then
+            kill -TERM "$EMULATOR_PID" 2>/dev/null || true
+            sleep 5
+          fi
           sleep 3
           SNAPSHOT_NAME="android-state-$(date -u +%Y%m%dT%H%M%SZ).tar.zst.gpg"
           tar --zstd -cf - -C "$HOME" ".android/avd/$AVD_NAME.ini" ".android/avd/$AVD_NAME.avd" \
