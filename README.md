@@ -26,6 +26,7 @@ The first run downloads the latest stable Android Google Play x86_64 system imag
 ## Persistence behavior
 
 - Android user data and the virtual SD card are included in the snapshot.
+- The ADB host keypair is also stored inside the encrypted snapshot so later runners retain the authorization needed to reconnect.
 - The emulator is gracefully shut down before the snapshot is created.
 - All numbered encrypted parts are uploaded and verified before the manifest is uploaded. The manifest is the completion marker for a usable snapshot.
 - Restore verifies every part's size and SHA-256 checksum before reassembling and decrypting the snapshot.
