@@ -4,7 +4,7 @@ A four-hour Android Google Play emulator session on GitHub Actions, exposed thro
 
 ## Security requirements
 
-This repository may be **Public**. Source code and workflow logs are public, but Android snapshots are encrypted with GPG using AES-256 before they are uploaded as GitHub Release assets. A downloaded encrypted asset does not reveal the Android data without the encryption passphrase. The noVNC endpoint is additionally protected by an HTTP Basic Authentication gate and VNC password authentication.
+This repository may be **Public**. Source code and workflow logs are public, but Android snapshots are encrypted with GPG using AES-256 before upload. Large snapshots are split into numbered encrypted parts; a small manifest containing only part names, sizes, and checksums is uploaded last as the completion marker. The noVNC endpoint is additionally protected by an HTTP Basic Authentication gate and VNC password authentication.
 
 Before the first run, choose Public or Private visibility and add these Actions repository secrets. A Public repository exposes the encrypted release asset and workflow logs, but not the Android data without the encryption passphrase:
 
@@ -27,9 +27,10 @@ The first run downloads the latest stable Android Google Play x86_64 system imag
 
 - Android user data and the virtual SD card are included in the snapshot.
 - The emulator is gracefully shut down before the snapshot is created.
-- The new encrypted asset is uploaded and verified before older snapshot assets are deleted.
-- A failed save or upload does not intentionally delete the previous snapshot.
-- The snapshot is stored as a versioned asset in the `android-state` GitHub Release.
+- All numbered encrypted parts are uploaded and verified before the manifest is uploaded. The manifest is the completion marker for a usable snapshot.
+- Restore verifies every part's size and SHA-256 checksum before reassembling and decrypting the snapshot.
+- Older snapshot assets are deleted only after the new parts and manifest have been verified. A failed or partial upload leaves the previous complete snapshot intact.
+- The snapshot parts and manifest are stored as versioned assets in the `android-state` GitHub Release.
 - The snapshot is encrypted before upload. The encryption passphrase is never written to the repository.
 - Runtime RAM, open processes, and the exact live screen are not persisted; the next run performs a cold boot with saved disk data.
 
@@ -37,7 +38,7 @@ The first run downloads the latest stable Android Google Play x86_64 system imag
 
 A GitHub-hosted job has a six-hour hard execution ceiling. The workflow reserves up to four hours for the interactive session and uses the remaining time for setup and snapshot work. GitHub-hosted runners are ephemeral: the VNC session ends when the job ends.
 
-GitHub Release assets have a per-file size limit. If the encrypted snapshot exceeds GitHub's current asset limit, the upload fails and the previous asset is retained.
+GitHub Release assets have a per-file size limit of 2 GiB. Encrypted snapshots are split into 1,800 MiB parts so each uploaded file remains below that limit.
 
 ## Troubleshooting
 
