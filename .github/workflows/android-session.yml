@@ -454,13 +454,25 @@ jobs:
               sleep 2
             done
             if [[ -n "$URL" ]]; then
-              for _ in $(seq 1 30); do
-                HTTP_CODE="$(curl -L -sS -o /dev/null -w '%{http_code}' --max-time 10 "$URL/vnc.html" || true)"
-                if [[ "$HTTP_CODE" == "200" ]]; then
-                  TUNNEL_READY=true
+              echo "Quick Tunnel allocated: $URL"
+              echo "Waiting up to 10 minutes for public DNS and noVNC propagation."
+              for CHECK in $(seq 1 120); do
+                if ! kill -0 "$CLOUDFLARED_PID" 2>/dev/null; then
+                  echo "::warning::cloudflared exited while waiting for public DNS."
                   break
                 fi
-                sleep 2
+                if getent ahostsv4 "${URL#https://}" >/dev/null 2>&1; then
+                  HTTP_CODE="$(curl --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' "$URL/vnc.html" 2>/dev/null || true)"
+                  if [[ "$HTTP_CODE" == "200" ]]; then
+                    TUNNEL_READY=true
+                    echo "Public noVNC HTTP endpoint is ready after $((CHECK * 5)) seconds."
+                    break
+                  fi
+                fi
+                if (( CHECK % 12 == 0 )); then
+                  echo "Public DNS/HTTP is not ready yet ($((CHECK * 5))/600 seconds)."
+                fi
+                sleep 5
               done
             fi
             if [[ "$TUNNEL_READY" == "true" ]]; then
@@ -491,23 +503,26 @@ jobs:
           import time
           from urllib.parse import urlparse
 
-          parsed = urlparse(os.environ["PUBLIC_NOVNC_URL"])
-          host = parsed.hostname
+          host = urlparse(os.environ["PUBLIC_NOVNC_URL"]).hostname
           if not host:
               raise SystemExit("Cloudflare returned an invalid public tunnel URL.")
+          crlf = bytes((13, 10))
           key = base64.b64encode(os.urandom(16)).decode("ascii")
-          request = (
-              "GET /websockify HTTP/1.1\\r\\n"
-              f"Host: {host}\\r\\n"
-              "Upgrade: websocket\\r\\n"
-              "Connection: Upgrade\\r\\n"
-              f"Sec-WebSocket-Key: {key}\\r\\n"
-              "Sec-WebSocket-Version: 13\\r\\n"
-              f"Origin: https://{host}\\r\\n\\r\\n"
-          ).encode()
+          headers = [
+              "GET /websockify HTTP/1.1",
+              f"Host: {host}",
+              "Upgrade: websocket",
+              "Connection: Upgrade",
+              f"Sec-WebSocket-Key: {key}",
+              "Sec-WebSocket-Version: 13",
+              f"Origin: https://{host}",
+              "",
+              "",
+          ]
+          request = crlf.join(line.encode("ascii") for line in headers)
           context = ssl.create_default_context()
           last_error = None
-          for attempt in range(1, 11):
+          for attempt in range(1, 31):
               try:
                   with socket.create_connection((host, 443), timeout=15) as raw:
                       with context.wrap_socket(raw, server_hostname=host) as conn:
@@ -521,9 +536,9 @@ jobs:
                   break
               except Exception as exc:
                   last_error = exc
-                  if attempt == 10:
+                  if attempt == 30:
                       raise SystemExit(f"Public noVNC WebSocket test failed: {last_error}")
-                  time.sleep(3)
+                  time.sleep(5)
           PY
           {
             echo "## Android is ready"
