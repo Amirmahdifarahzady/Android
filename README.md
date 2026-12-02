@@ -46,7 +46,8 @@ GitHub Release assets have a per-file size limit of 2 GiB. Encrypted snapshots a
 - **Missing secrets**: add both required Actions secrets.
 - **No `/dev/kvm`**: the runner cannot provide hardware acceleration; the workflow stops rather than silently running an unusably slow emulator.
 - **Snapshot decryption fails**: verify that `SNAPSHOT_ENCRYPTION_KEY` is exactly the same as the key used when the snapshot was saved.
-- **noVNC URL missing**: inspect the `Start desktop, emulator, VNC and noVNC` step and its emulator, Nginx, websockify, and Cloudflare Tunnel logs. If the browser reports a WebSocket connection failure, check the `/websockify` Nginx proxy route. The session may not have reached the ready state.
+- **Emulator Qt/XCB startup failure**: the workflow installs the XCB cursor and Qt/X11 runtime libraries, waits for Xvfb display `:99`, and exits with the Xvfb log if the display is unavailable.
+- **noVNC URL missing or `Failed to connect to server`**: inspect the `Start desktop, emulator, VNC and noVNC` step. It verifies Xvfb, the VNC listener on `5900`, the websockify HTTP service on `6080`, and an actual WebSocket upgrade through Nginx `/websockify` before starting the Cloudflare Tunnel. The VNC password is the only login credential; no username or browser HTTP login is used.
 
 ## Data handling
 
