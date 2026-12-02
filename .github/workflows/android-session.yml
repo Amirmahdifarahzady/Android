@@ -378,7 +378,11 @@ jobs:
             tail -n 250 "$RUNNER_TEMP/emulator.log" || true
             exit 1
           fi
-          adb shell input keyevent 82 || true
+          adb -s emulator-5554 shell svc power stayon true
+          adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647 || true
+          adb -s emulator-5554 shell settings put global stay_on_while_plugged_in 7 || true
+          adb -s emulator-5554 shell input keyevent 224 || true
+          adb -s emulator-5554 shell input keyevent 82 || true
           NOVNC_READY=false
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/vnc.html >/dev/null && \
@@ -567,11 +571,25 @@ jobs:
         run: |
           set -euo pipefail
           echo "Android is ready. Session will remain available for $SESSION_MINUTES minutes."
+          EMULATOR_PID="$(cat "$RUNNER_TEMP/emulator.pid")"
           for ((minute=1; minute<=SESSION_MINUTES; minute++)); do
-            if ! kill -0 "$(cat "$RUNNER_TEMP/emulator.pid")" 2>/dev/null; then
-              echo "::error::Android emulator stopped unexpectedly"
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "::error::Android emulator process exited unexpectedly at minute $minute"
+              adb devices -l || true
+              adb -s emulator-5554 logcat -d -t 1200 2>/dev/null | tail -n 500 || true
+              tail -n 300 "$RUNNER_TEMP/emulator.log" || true
+              tail -n 200 "$RUNNER_TEMP/xvfb.log" "$RUNNER_TEMP/x11vnc.log" "$RUNNER_TEMP/websockify.log" "$RUNNER_TEMP/nginx.log" || true
+              ps auxww | grep -E '[e]mulator|[q]emu|[X]vfb|[x]11vnc|[w]ebsockify' || true
               exit 1
             fi
+            if ! adb -s emulator-5554 get-state >/dev/null 2>&1; then
+              echo "::error::Android emulator process exists but ADB is no longer responsive at minute $minute"
+              adb devices -l || true
+              tail -n 300 "$RUNNER_TEMP/emulator.log" || true
+              exit 1
+            fi
+            adb -s emulator-5554 shell svc power stayon true >/dev/null 2>&1 || true
+            adb -s emulator-5554 shell input keyevent 224 >/dev/null 2>&1 || true
             sleep 60
           done
 
