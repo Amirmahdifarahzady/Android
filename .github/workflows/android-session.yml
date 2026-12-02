@@ -461,11 +461,14 @@ jobs:
                   echo "::warning::cloudflared exited while waiting for public DNS."
                   break
                 fi
-                if getent ahostsv4 "${URL#https://}" >/dev/null 2>&1; then
-                  HTTP_CODE="$(curl --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' "$URL/vnc.html" 2>/dev/null || true)"
+                TUNNEL_HOST="${URL#https://}"
+                DNS_JSON="$(curl --connect-timeout 5 --max-time 10 -fsS -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$TUNNEL_HOST&type=A" 2>/dev/null || true)"
+                TUNNEL_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<< "$DNS_JSON")"
+                if [[ "$TUNNEL_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+                  HTTP_CODE="$(curl --resolve "$TUNNEL_HOST:443:$TUNNEL_IP" --connect-timeout 5 --max-time 12 -sS -o /dev/null -w '%{http_code}' "$URL/vnc.html" 2>/dev/null || true)"
                   if [[ "$HTTP_CODE" == "200" ]]; then
                     TUNNEL_READY=true
-                    echo "Public noVNC HTTP endpoint is ready after $((CHECK * 5)) seconds."
+                    echo "Public noVNC HTTP endpoint is ready via DNS-over-HTTPS at $TUNNEL_IP after $((CHECK * 5)) seconds."
                     break
                   fi
                 fi
@@ -495,17 +498,24 @@ jobs:
             exit 1
           }
           export PUBLIC_NOVNC_URL="$URL"
+          TUNNEL_HOST="${URL#https://}"
+          DNS_JSON="$(curl --connect-timeout 5 --max-time 10 -fsS -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$TUNNEL_HOST&type=A")"
+          TUNNEL_IP="$(jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' <<< "$DNS_JSON")"
+          [[ "$TUNNEL_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || {
+            echo "::error::Cloudflare public hostname has no usable IPv4 DNS answer."
+            echo "$DNS_JSON"
+            exit 1
+          }
+          export TUNNEL_IP
           python3 - <<'PY'
           import base64
           import os
           import socket
           import ssl
           import time
-          from urllib.parse import urlparse
 
-          host = urlparse(os.environ["PUBLIC_NOVNC_URL"]).hostname
-          if not host:
-              raise SystemExit("Cloudflare returned an invalid public tunnel URL.")
+          host = os.environ["PUBLIC_NOVNC_URL"].removeprefix("https://").split("/", 1)[0]
+          ip = os.environ["TUNNEL_IP"]
           crlf = bytes((13, 10))
           key = base64.b64encode(os.urandom(16)).decode("ascii")
           headers = [
@@ -524,7 +534,7 @@ jobs:
           last_error = None
           for attempt in range(1, 31):
               try:
-                  with socket.create_connection((host, 443), timeout=15) as raw:
+                  with socket.create_connection((ip, 443), timeout=15) as raw:
                       with context.wrap_socket(raw, server_hostname=host) as conn:
                           conn.settimeout(15)
                           conn.sendall(request)
@@ -532,7 +542,7 @@ jobs:
                           status = response.splitlines()[0] if response else "empty response"
                           if " 101 " not in status:
                               raise RuntimeError(response[:1000])
-                  print("Public Cloudflare WebSocket upgrade succeeded (HTTP 101).")
+                  print(f"Public Cloudflare WebSocket upgrade succeeded (HTTP 101) via {ip}.")
                   break
               except Exception as exc:
                   last_error = exc
