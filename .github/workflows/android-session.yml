@@ -434,16 +434,54 @@ jobs:
           }
           CLOUDFLARED="$RUNNER_TEMP/cloudflared"
           [[ -x "$CLOUDFLARED" ]] || CLOUDFLARED="$(command -v cloudflared)"
-          "$CLOUDFLARED" tunnel --url http://127.0.0.1:8080 --no-autoupdate \
-            > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/cloudflared.pid"
           URL=""
-          for _ in $(seq 1 60); do
-            URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cloudflared.log" | head -n1 || true)"
-            [[ -n "$URL" ]] && break
-            sleep 2
+          TUNNEL_READY=false
+          for ATTEMPT in 1 2 3 4 5; do
+            echo "Starting Cloudflare Quick Tunnel (attempt $ATTEMPT/5)."
+            : > "$RUNNER_TEMP/cloudflared.log"
+            "$CLOUDFLARED" tunnel --url http://127.0.0.1:8080 --no-autoupdate \
+              > "$RUNNER_TEMP/cloudflared.log" 2>&1 &
+            CLOUDFLARED_PID=$!
+            echo "$CLOUDFLARED_PID" > "$RUNNER_TEMP/cloudflared.pid"
+            for _ in $(seq 1 90); do
+              URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/cloudflared.log" | head -n1 || true)"
+              if [[ -n "$URL" ]]; then
+                break
+              fi
+              if ! kill -0 "$CLOUDFLARED_PID" 2>/dev/null; then
+                break
+              fi
+              sleep 2
+            done
+            if [[ -n "$URL" ]]; then
+              for _ in $(seq 1 30); do
+                HTTP_CODE="$(curl -L -sS -o /dev/null -w '%{http_code}' --max-time 10 "$URL/vnc.html" || true)"
+                if [[ "$HTTP_CODE" == "200" ]]; then
+                  TUNNEL_READY=true
+                  break
+                fi
+                sleep 2
+              done
+            fi
+            if [[ "$TUNNEL_READY" == "true" ]]; then
+              break
+            fi
+            echo "Cloudflare tunnel attempt $ATTEMPT did not become reachable."
+            cat "$RUNNER_TEMP/cloudflared.log" || true
+            kill "$CLOUDFLARED_PID" 2>/dev/null || true
+            wait "$CLOUDFLARED_PID" 2>/dev/null || true
+            URL=""
+            if [[ "$ATTEMPT" -lt 5 ]]; then
+              BACKOFF=$((ATTEMPT * 30))
+              echo "Retrying Cloudflare tunnel after $BACKOFF seconds."
+              sleep "$BACKOFF"
+            fi
           done
-          [[ -n "$URL" ]] || { cat "$RUNNER_TEMP/cloudflared.log"; echo "::error::Tunnel did not start"; exit 1; }
+          [[ "$TUNNEL_READY" == "true" && -n "$URL" ]] || {
+            echo "::error::Cloudflare Quick Tunnel failed after five attempts or its public noVNC URL was unreachable."
+            cat "$RUNNER_TEMP/cloudflared.log" || true
+            exit 1
+          }
           {
             echo "## Android is ready"
             echo
